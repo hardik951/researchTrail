@@ -50,9 +50,8 @@ def norm(s):
     s = re.sub("[\u2010-\u2015\u2212]", "-", s).replace("\u202f", " ").replace("\u00a0", " ")
     return " ".join(s.lower().split())
 
-def ask(question, k=8):
+def ask_data(question, k=8):
     hits = hybrid_w(question, k, 0.25)
-    retrieved = "**Retrieved:**\n" + "\n".join(f"- {h['id']} ({h['year']}) {h['title']}" for h in hits)
     context = "\n\n".join(f"[arXiv:{h['id']}] ({h['year']}) {h['title']}\n{h['abstract'][:1200]}" for h in hits)
     resp = llm.chat.completions.create(
         model=LLM_MODEL, temperature=0.2, max_completion_tokens=3500,
@@ -61,12 +60,25 @@ def ask(question, k=8):
     answer = resp.choices[0].message.content
     cited = set(re.findall(r"\d{4}\.\d{4,5}", answer))
     bad = cited - {h["id"] for h in hits}
-    source = norm(" ".join(h["abstract"] + " " + h["title"] for h in hits))
-    quotes = re.findall(r'["\u201c]([^"\u201d]{8,}?)["\u201d]', answer)
-    fake = [q for q in quotes if norm(q).strip(" .\u2026") not in source]
-    checks = (f"*Citation check: {len(cited)} ids cited, {len(bad)} not retrieved.  "
-              f"Quote check: {len(quotes)} quotes, {len(fake)} not found in the abstracts.*")
-    return f"{retrieved}\n\n{answer}\n\n{checks}"
+
+    def found_in(text):                  # id of the first retrieved paper that contains the quote
+        t = norm(text).strip(" .\u2026")
+        return next((h["id"] for h in hits if t in norm(h["abstract"] + " " + h["title"])), None)
+
+    quote_list = [{"text": t, "paper_id": found_in(t)}
+                  for t in re.findall(r'["\u201c]([^"\u201d]{8,}?)["\u201d]', answer)]
+    return {"retrieved": [{"id": h["id"], "rank": i + 1, "year": h["year"], "title": h["title"],
+                           "abstract": h["abstract"]} for i, h in enumerate(hits)],
+            "answer": answer, "cited": len(cited), "bad_cited": len(bad), "bad_ids": sorted(bad),
+            "quotes": len(quote_list), "bad_quotes": sum(q["paper_id"] is None for q in quote_list),
+            "quote_list": quote_list}
+
+def ask(question):                      # text version for the Gradio page
+    r = ask_data(question)
+    papers_md = "**Retrieved:**\n" + "\n".join(f"- {h['id']} ({h['year']}) {h['title']}" for h in r["retrieved"])
+    checks = (f"*Citation check: {r['cited']} ids cited, {r['bad_cited']} not retrieved.  "
+              f"Quote check: {r['quotes']} quotes, {r['bad_quotes']} not found in the abstracts.*")
+    return f"{papers_md}\n\n{r['answer']}\n\n{checks}"
 
 demo = gr.Interface(
     fn=ask, inputs=gr.Textbox(label="Research question"), outputs=gr.Markdown(), title="ResearchTrail",

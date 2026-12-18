@@ -4,3 +4,5 @@ numpy
 groq
 gradio
 joblib
+fastapi
+uvicorn
